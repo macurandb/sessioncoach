@@ -179,7 +179,7 @@ def build(con, days=30, tenant=None, project=None, account=None, labeler=None, t
         "cache_share": _cache_share(reqs),
         "pricing": {"unpriced": pricing.unpriced(reqs, _usd_by_model(cur)), "table_date": pricing.TABLE_DATE},
         "subagents": _subagents(subs),
-        "recommendations": recommendations(cur, reqs, subs) + _account_mismatch(cur, dims, end),
+        "recommendations": recommendations(cur, reqs, subs, first_ts=first_main_ts(con)) + _account_mismatch(cur, dims, end),
         "alignment": _alignment(cur, dims),
         "options": _options(con, dims),
     }
@@ -296,11 +296,18 @@ def _resume_hits(reqs):
     return hits
 
 
-def recommendations(cur, reqs, subs, long_context=None):
+def recommendations(cur, reqs, subs, long_context=None, first_ts=None):
     """Deterministic rules over the window (rules.DASHBOARD). Savings are estimates and labelled as such.
-    R16's threshold is `long_context`, else alerts.json → review.long_context_tokens (the daily review's too)."""
+    R16's threshold is `long_context`, else alerts.json → review.long_context_tokens (the daily review's too).
+    `first_ts` ({(project_dir, file): earliest ts}) lets R17 skip transcripts that began before the window."""
     long_context = long_context or config.review_config()["long_context_tokens"]
-    return rules.recommend(rules.Window(cur, reqs, subs, _resume_hits(reqs), int(long_context)))
+    return rules.recommend(rules.Window(cur, reqs, subs, _resume_hits(reqs), int(long_context), first_ts))
+
+
+def first_main_ts(con):
+    """{(project_dir, file): earliest ts} of every main transcript, whatever the window (R17)."""
+    return {(p, f): ts for p, f, ts in con.execute(
+        "SELECT project_dir, file, MIN(ts) FROM requests WHERE kind = 'main' AND ts IS NOT NULL GROUP BY project_dir, file")}
 
 
 def _options(con, dims):

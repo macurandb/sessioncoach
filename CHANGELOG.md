@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- New recommendation **R17**: sessions that start heavy. When the median main session starts with 40k tokens of
-  context or more before any work, `report` and the dashboard say so, with an estimated saving against a 20k start
-  and how to find what fills it (`/context`).
+- New recommendation **R17**: sessions that start heavy. When the first request of the median main session carries
+  40k tokens of context or more, `report` and the dashboard say so, with an estimated saving against a 20k start (an
+  approximation of a lean setup) and how to find what fills it (`/context`). Sessions that began before the period
+  are left out, so the figure does not depend on its length.
+- `report` prints a saving of 0 as `≈ 0.00 $`, as the dashboard does, instead of `-` (kept for rules with no estimate).
 
 - `sessioncoach group` names your clients and reports each one's spend today, this week and this
   month; `group sync-herdr` takes the clients made with the `herdr-space-groups` mod.

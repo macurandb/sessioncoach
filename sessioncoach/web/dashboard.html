@@ -285,8 +285,8 @@ const I18N = {
     R16_e: "El {share} del coste del hilo principal ({usd}) viene de turnos con más de {threshold_k}k tokens de contexto. Mediana por turno: {median_k}k.",
     R16_h: "Una sesión por tarea; /compact al cerrar una fase; delega la exploración amplia en un subagente (su contexto se descarta); evita pegar salidas enormes.",
     R16_v: "Mediana de contexto por turno y parte del coste en turnos largos, a la baja.",
-    R17_t: "Cada sesión arranca cargada: instrucciones, skills y MCP en cada petición",
-    R17_e: "{sessions} sesiones empiezan con una mediana de {median_k}k tokens de contexto antes de hacer nada; {requests} peticiones lo releen ({usd} por encima de un arranque de {lean_k}k).",
+    R17_t: "Las sesiones arrancan cargadas: instrucciones, skills y MCP en cada petición",
+    R17_e: "La primera petición de {sessions} sesiones lleva una mediana de {median_k}k tokens de contexto (instrucciones, herramientas y el primer prompt); {requests} peticiones lo releen (≈ {usd} por encima de un arranque de {lean_k}k, referencia aproximada).",
     R17_h: "Mira /context en una sesión nueva. Acorta CLAUDE.md y lo que importa con @, pasa las reglas de uso ocasional a skills y desactiva los servidores MCP que no uses.",
     R17_v: "Mediana del contexto de arranque por sesión, a la baja.",
     R14_ack_t: "En transición: «{tenant}» con la cuenta «{account}» hasta el {until}",
@@ -370,8 +370,8 @@ const I18N = {
     R16_e: "{share} of the main-thread cost ({usd}) comes from turns with more than {threshold_k}k tokens of context. Median per turn: {median_k}k.",
     R16_h: "One session per task; /compact when a phase ends; delegate broad exploration to a subagent (its context is discarded); avoid pasting huge outputs.",
     R16_v: "Median context per turn and share of cost in long turns going down.",
-    R17_t: "Every session starts heavy: instructions, skills and MCP on every request",
-    R17_e: "{sessions} sessions start with a median of {median_k}k tokens of context before any work; {requests} requests re-read it ({usd} above a {lean_k}k start).",
+    R17_t: "Sessions start heavy: instructions, skills and MCP on every request",
+    R17_e: "The first request of {sessions} sessions carries a median of {median_k}k tokens of context (instructions, tools and the first prompt); {requests} requests re-read it (≈ {usd} above a {lean_k}k start, an approximate reference).",
     R17_h: "Run /context in a fresh session. Shorten CLAUDE.md and what it imports with @, move rules you rarely need to skills, and turn off MCP servers you do not use.",
     R17_v: "Median start context per session going down.",
     R14_ack_t: "In transition: “{tenant}” on the “{account}” account until {until}",
@@ -561,7 +561,7 @@ const fmtPct = (v) => new Intl.NumberFormat(state.lang, { style: "percent", maxi
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 function save() { try { localStorage.removeItem(OLD_STORE_KEY); localStorage.setItem(STORE_KEY, JSON.stringify({ days: state.days, tenant: state.tenant, project: state.project, account: state.account, lang: state.lang })); } catch (e) { /* ignore */ } }
-function fill(tpl, p) { return tpl.replace(/\{(\w+)\}/g, (_, k) => k === "usd" || k.endsWith("_usd") ? fmtUSD(p[k]) : k === "share" ? fmtPct(p[k]) : k === "tokens" ? fmtN(p[k]) : esc(p[k])); }
+function fill(tpl, p) { return tpl.replace(/\{(\w+)\}/g, (_, k) => k === "usd" || k.endsWith("_usd") ? fmtUSD(p[k]) : k === "share" ? fmtPct(p[k]) : k === "tokens" || k === "requests" ? fmtN(p[k]) : esc(p[k])); }
 
 function repro(extra) {
   const parts = ["sessioncoach report --days " + (state.days || 0)];
