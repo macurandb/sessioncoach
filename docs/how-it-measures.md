@@ -11,7 +11,10 @@
   - **R2** heavy use of 1M-context variants;
   - **R3** general-purpose subagents running on Opus;
   - **R4** subagents' share of the cost;
-  - **R16** long sessions: turns re-reading more than `review.long_context_tokens` of context (300k by default).
+  - **R16** long sessions: turns re-reading more than `review.long_context_tokens` of context (300k by default);
+  - **R17** heavy start: the median main session starts with 40k tokens of context or more before any work
+    (instructions, skill lists, MCP tools). The estimated saving is the cache read of that start above a 20k
+    reference, on every main request; `/context` in a fresh session shows what fills it.
 
   The daily review uses the same criteria and the same threshold.
 - **Data quality, shown next to the numbers**: a backtest (recorded vs list-price estimate per interval, 0.8–1.25)

@@ -24,6 +24,9 @@ R2_SHARE = 0.10                       # dashboard R2: share of the cost on 1M-co
 R3_MIN = 3                            # dashboard R3: Opus subagents (of R3_SUBAGENT_TYPE) to fire
 R3_SUBAGENT_TYPE = "general-purpose"  # R3: the type that inherits the main model (the others pick theirs)
 R4_SHARE = 0.30                       # dashboard R4: subagents' share of the list-price cost
+R17_START = 40000   # dashboard R17: median start of a main session (context of its first request) to fire
+R17_LEAN = 20000    # R17 reference: about what a session with short instructions and few MCP servers starts at
+R17_MIN = 3         # dashboard R17: main sessions needed to trust the median
 TIP_MIN_USD = 0.5                     # review: a tip needs a savings ceiling above this
 RANK = {"high": 3, "medium": 2, "low": 1}
 
@@ -78,6 +81,25 @@ def long_excess_usd(r, threshold):
     """R16 savings ceiling of one long turn: re-reading only the context above `threshold` would not happen."""
     ctx = pricing.context_tokens(r)
     return pricing.token_cost_split(r["model"], r)["cache_read"] * (ctx - threshold) / ctx
+
+
+def session_starts(reqs):
+    """R17: the context of the first request of each main transcript; what every later turn re-reads at least."""
+    first = {}
+    for r in reqs:
+        if r["kind"] == "main" and r["ts"]:
+            key = (r["project_dir"], r["file"])
+            if key not in first or r["ts"] < first[key]["ts"]:
+                first[key] = r
+    return [pricing.context_tokens(r) for r in first.values()]
+
+
+def fixed_excess_usd(r, excess):
+    """R17 savings ceiling of one turn: the cache read of the `excess` tokens of fixed start it carries."""
+    ctx = pricing.context_tokens(r)
+    if not ctx:
+        return 0.0
+    return pricing.token_cost_split(r["model"], r)["cache_read"] * min(excess, ctx) / ctx
 
 
 # --- dashboard rules, over a Window ---
@@ -150,6 +172,20 @@ def r16_long_context(w, threshold=None):
                        "threshold_k": int(threshold / 1000)}, "verify_metric": "context_per_turn"}
 
 
+def r17_fixed_start(w):
+    """Heavy start: instructions (CLAUDE.md and its imports), skill lists and MCP tools ride on every request.
+    The median start stands for the fixed part, so a resumed session that starts big does not inflate it."""
+    starts = sorted(session_starts(w.reqs))
+    if len(starts) < R17_MIN or starts[len(starts) // 2] < R17_START:
+        return None
+    median = starts[len(starts) // 2]
+    main = [r for r in w.reqs if r["kind"] == "main"]
+    usd = sum(fixed_excess_usd(r, median - R17_LEAN) for r in main)
+    return {"id": "R17", "saving_usd": round(usd, 2), "confidence": "medium", "effort": "config",
+            "params": {"sessions": len(starts), "median_k": int(median / 1000), "lean_k": int(R17_LEAN / 1000),
+                       "requests": len(main), "usd": round(usd, 2)}, "verify_metric": "session_start"}
+
+
 DESCRIPTIONS = {
     "R1": "%(resumes)d resumes after the cache expired (TTL of %(ttl)s) wrote %(tokens)s tokens to the cache again",
     "R2": "%(share).0f%% of the cost ($%(usd).2f) goes to 1M-context variants",
@@ -158,6 +194,8 @@ DESCRIPTIONS = {
     "R14": "$%(usd).2f of %(tenant)s work on the %(account)s account, tied to %(company)s",
     "R16": "%(share).0f%% of the main-thread cost ($%(usd).2f) comes from turns over %(threshold_k)dk tokens of context "
            "(median per turn: %(median_k)dk)",
+    "R17": "%(sessions)d sessions start with a median of %(median_k)dk tokens of context before any work; "
+           "%(requests)d requests re-read it ($%(usd).2f above a %(lean_k)dk start)",
 }
 
 
@@ -180,7 +218,7 @@ def describe(rec):
 
 # in the order they are listed when their savings and confidence tie
 DASHBOARD = (Rule("R1", r1_resumes), Rule("R2", r2_one_million), Rule("R3", r3_opus_subagents),
-             Rule("R4", r4_subagent_share), Rule("R16", r16_long_context))
+             Rule("R4", r4_subagent_share), Rule("R16", r16_long_context), Rule("R17", r17_fixed_start))
 
 
 def recommend(w, table=DASHBOARD):

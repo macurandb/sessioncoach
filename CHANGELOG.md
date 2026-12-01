@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New recommendation **R17**: sessions that start heavy. When the median main session starts with 40k tokens of
+  context or more before any work, `report` and the dashboard say so, with an estimated saving against a 20k start
+  and how to find what fills it (`/context`).
+
 - `sessioncoach group` names your clients and reports each one's spend today, this week and this
   month; `group sync-herdr` takes the clients made with the `herdr-space-groups` mod.
   See docs/groups.md. Its writes are serialised by an operating-system lock, a

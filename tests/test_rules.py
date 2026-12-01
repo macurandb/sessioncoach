@@ -28,6 +28,9 @@ class Describe(unittest.TestCase):
         self.assertIn("comes from subagents", self.line("R4", {"share": 0.3, "usd": 1.0}))
         self.assertEqual(self.line("R16", {"share": 0.622, "usd": 1405.88, "median_k": 242, "threshold_k": 300}),
                          "62% of the main-thread cost ($1405.88) comes from turns over 300k tokens of context (median per turn: 242k)")
+        self.assertEqual(self.line("R17", {"sessions": 115, "median_k": 65, "lean_k": 20, "requests": 43916, "usd": 812.4}),
+                         "115 sessions start with a median of 65k tokens of context before any work; "
+                         "43916 requests re-read it ($812.40 above a 20k start)")
 
     def test_a_transition_says_whether_it_ended(self):
         p = {"tenant": "acme", "account": "Personal", "company": "personal", "usd": 741.5, "until": "2026-10-31", "expired": True}
@@ -173,8 +176,52 @@ class TestDashboardRules(unittest.TestCase):
         table = (fake("A", None, "low"), fake("B", 2.0, "medium"), rules.Rule("C", lambda w: None),
                  fake("D", None, "high"), fake("E", None, "low"))
         self.assertEqual([r["id"] for r in rules.recommend(window(), table)], ["B", "D", "A", "E"])
-        self.assertEqual([r.id for r in rules.DASHBOARD], ["R1", "R2", "R3", "R4", "R16"])
+        self.assertEqual([r.id for r in rules.DASHBOARD], ["R1", "R2", "R3", "R4", "R16", "R17"])
         self.assertEqual(rules.recommend(window()), [])
+
+
+class TestR17(unittest.TestCase):
+    def sessions(self, starts, then=None):
+        """One main transcript per start (its first request), plus an optional later request in each."""
+        reqs = []
+        for i, s in enumerate(starts):
+            f = "s%d.jsonl" % i
+            if then:
+                reqs.append(req(cr=then, ts="2026-10-01T00:05:00Z", f=f))  # listed first: the start is by time
+            reqs.append(req(cw=s, ts="2026-10-01T00:00:00Z", f=f))
+        return reqs
+
+    def test_start_is_the_context_of_the_first_request_of_each_main_transcript(self):
+        reqs = [*self.sessions([50000, 60000]), req(kind="subagent", cw=900000, f="agent-x.jsonl"), req(cw=1, ts=None)]
+        self.assertEqual(sorted(rules.session_starts(reqs)), [50000, 60000])
+
+    def test_fires_on_a_heavy_median_start_over_three_sessions(self):
+        rec = rules.r17_fixed_start(window(self.sessions([30000, 60000, 70000, 90000])))
+        self.assertEqual(rec["id"], "R17")
+        self.assertEqual((rec["confidence"], rec["effort"]), ("medium", "config"))
+        self.assertEqual(rec["params"]["sessions"], 4)
+        self.assertEqual(rec["params"]["median_k"], 70)  # upper median, as R16
+        self.assertEqual(rec["params"]["lean_k"], 20)
+        self.assertEqual(rec["params"]["requests"], 4)
+
+    def test_quiet_below_the_threshold_or_with_few_sessions(self):
+        self.assertIsNone(rules.r17_fixed_start(window(self.sessions([30000, 35000, 39999]))))
+        self.assertIsNone(rules.r17_fixed_start(window(self.sessions([90000, 90000]))))
+        self.assertIsNone(rules.r17_fixed_start(window()))
+
+    def test_saving_is_the_cache_read_of_the_median_start_above_the_lean_one(self):
+        reqs = self.sessions([60000, 60000, 60000], then=80000)
+        rec = rules.r17_fixed_start(window(reqs))
+        later = req(cr=80000)
+        expected = 3 * pricing.token_cost_split(later["model"], later)["cache_read"] * 40000 / 80000
+        self.assertAlmostEqual(rec["saving_usd"], round(expected, 2))  # the starts read no cache: they add nothing
+        self.assertEqual(rec["params"]["usd"], rec["saving_usd"])
+        self.assertEqual(rec["params"]["requests"], 6)
+
+    def test_a_request_smaller_than_the_excess_counts_whole(self):
+        small = req(cr=10000)
+        self.assertAlmostEqual(rules.fixed_excess_usd(small, 40000), pricing.token_cost_split(small["model"], small)["cache_read"])
+        self.assertEqual(rules.fixed_excess_usd(req(), 40000), 0)
 
 
 CAUSES = {"resumes": 3, "resume_usd": 5.0, "resume_ttl": "5 min", "long_usd": 40.0, "long_excess_usd": 12.0, "opus_usd": 8.0}
