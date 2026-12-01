@@ -28,6 +28,9 @@ class Describe(unittest.TestCase):
         self.assertIn("comes from subagents", self.line("R4", {"share": 0.3, "usd": 1.0}))
         self.assertEqual(self.line("R16", {"share": 0.622, "usd": 1405.88, "median_k": 242, "threshold_k": 300}),
                          "62% of the main-thread cost ($1405.88) comes from turns over 300k tokens of context (median per turn: 242k)")
+        self.assertEqual(self.line("R17", {"sessions": 115, "median_k": 65, "lean_k": 20, "requests": 43916, "usd": 812.4}),
+                         "the first request of 115 sessions carries a median of 65k tokens of context (instructions, "
+                         "tools and the first prompt); 43,916 requests re-read it (≈ $812.40 above a 20k start, estimated)")
 
     def test_a_transition_says_whether_it_ended(self):
         p = {"tenant": "acme", "account": "Personal", "company": "personal", "usd": 741.5, "until": "2026-10-31", "expired": True}
@@ -173,8 +176,74 @@ class TestDashboardRules(unittest.TestCase):
         table = (fake("A", None, "low"), fake("B", 2.0, "medium"), rules.Rule("C", lambda w: None),
                  fake("D", None, "high"), fake("E", None, "low"))
         self.assertEqual([r["id"] for r in rules.recommend(window(), table)], ["B", "D", "A", "E"])
-        self.assertEqual([r.id for r in rules.DASHBOARD], ["R1", "R2", "R3", "R4", "R16"])
+        self.assertEqual([r.id for r in rules.DASHBOARD], ["R1", "R2", "R3", "R4", "R16", "R17"])
         self.assertEqual(rules.recommend(window()), [])
+
+
+class TestR17(unittest.TestCase):
+    T0, T1 = "2026-10-01T00:00:00Z", "2026-10-01T00:05:00Z"
+
+    def sessions(self, starts, then=None):
+        """One main transcript per start (its first request) and an optional later turn, listed in time order."""
+        reqs = []
+        for i, s in enumerate(starts):
+            reqs.append(req(cw=s, ts=self.T0, f="s%d.jsonl" % i))
+            if then:
+                reqs.append(req(cr=then, ts=self.T1, f="s%d.jsonl" % i))
+        return reqs
+
+    def test_start_is_the_earliest_request_whatever_the_order(self):
+        reqs = [req(cr=90000, ts=self.T1, f="late-first.jsonl"), req(cw=50000, ts=self.T0, f="late-first.jsonl"),
+                req(cw=60000, ts=self.T0, f="early-first.jsonl"), req(cr=90000, ts=self.T1, f="early-first.jsonl"),
+                req(kind="subagent", cw=900000, f="agent-x.jsonl"), req(cw=1, ts=None)]
+        self.assertEqual(rules.session_starts(reqs), {("-p", "late-first.jsonl"): 50000, ("-p", "early-first.jsonl"): 60000})
+
+    def test_a_transcript_begun_before_the_window_has_no_start(self):
+        reqs = self.sessions([50000, 60000])
+        first = {("-p", "s0.jsonl"): "2026-09-30T00:00:00Z", ("-p", "s1.jsonl"): self.T0}
+        self.assertEqual(rules.session_starts(reqs, first), {("-p", "s1.jsonl"): 60000})
+        self.assertEqual(rules.session_starts(reqs, {}), {("-p", "s0.jsonl"): 50000, ("-p", "s1.jsonl"): 60000})
+
+    def test_fires_on_a_heavy_median_start_over_three_sessions(self):
+        rec = rules.r17_fixed_start(window(self.sessions([30000, 60000, 70000, 90000])))
+        self.assertEqual(rec["id"], "R17")
+        self.assertEqual((rec["confidence"], rec["effort"]), ("medium", "config"))
+        self.assertEqual(rec["params"], {"sessions": 4, "median_k": 70, "lean_k": 20, "requests": 4, "usd": 0.0})
+        self.assertEqual(rec["saving_usd"], 0.0)  # the starts read no cache yet
+        self.assertEqual(rules.r17_fixed_start(window(self.sessions([40000, 40000, 40000])))["params"]["median_k"], 40)
+
+    def test_quiet_below_the_threshold_or_with_few_sessions(self):
+        self.assertIsNone(rules.r17_fixed_start(window(self.sessions([30000, 35000, 39999]))))
+        self.assertIsNone(rules.r17_fixed_start(window(self.sessions([90000, 90000]))))
+        self.assertIsNone(rules.r17_fixed_start(window()))
+        old = {("-p", "s%d.jsonl" % i): "2026-09-01T00:00:00Z" for i in range(3)}
+        self.assertIsNone(rules.r17_fixed_start(rules.Window([], self.sessions([90000] * 3), [], [], first_ts=old)))
+
+    def test_saving_is_each_sessions_start_capped_at_the_median_above_the_lean_one(self):
+        reqs = self.sessions([10000, 60000, 60000, 200000], then=2000000)
+        rec = rules.r17_fixed_start(window(reqs))
+        big = req(cr=2000000)
+        read = pricing.token_cost_split(big["model"], big)["cache_read"]
+        # the lean session saves nothing; the 200k one counts only up to the 60k median (upper median of 4)
+        self.assertEqual(rec["params"]["median_k"], 60)
+        self.assertAlmostEqual(rec["saving_usd"], round(3 * read * 40000 / 2000000, 2))
+        self.assertEqual(rec["params"]["requests"], 8)
+
+    def test_a_session_begun_before_the_window_counts_the_median(self):
+        reqs = [*self.sessions([60000, 60000, 60000]), req(cr=2000000, ts=self.T1, f="old.jsonl")]
+        first = {("-p", "old.jsonl"): "2026-09-01T00:00:00Z"}
+        rec = rules.r17_fixed_start(rules.Window([], reqs, [], [], first_ts=first))
+        self.assertAlmostEqual(rec["saving_usd"], round(rules.fixed_excess_usd(reqs[-1], 40000), 2))
+        self.assertGreater(rec["saving_usd"], 0)
+
+    def test_fixed_excess_is_the_cache_read_share_of_the_excess(self):
+        r = req(cr=400000)
+        full = pricing.token_cost_split(r["model"], r)["cache_read"]
+        self.assertAlmostEqual(rules.fixed_excess_usd(r, 100000), full / 4)
+        self.assertAlmostEqual(rules.fixed_excess_usd(r, 900000), full)  # never more than the whole read
+        self.assertEqual(rules.fixed_excess_usd(r, 0), 0)
+        self.assertEqual(rules.fixed_excess_usd(r, -5), 0)
+        self.assertEqual(rules.fixed_excess_usd(req(), 40000), 0)
 
 
 CAUSES = {"resumes": 3, "resume_usd": 5.0, "resume_ttl": "5 min", "long_usd": 40.0, "long_excess_usd": 12.0, "opus_usd": 8.0}

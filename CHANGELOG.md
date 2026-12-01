@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New recommendation **R17**: sessions that start heavy. When the first request of the median main session carries
+  40k tokens of context or more, `report` and the dashboard say so, with an estimated saving against a 20k start (an
+  approximation of a lean setup) and how to find what fills it (`/context`). Sessions that began before the period
+  are left out, so the figure does not depend on its length.
+- `report` prints a saving of 0 as `≈ 0.00 $`, as the dashboard does, instead of `-` (kept for rules with no estimate).
 - The Herdr panel becomes a decision view: a per-account verdict (am I OK this week), a NOW list of
   what to do right now (each action priced as a share of the week), and the clients / sessions /
   alerts folded under it. It also feeds the `herdr-space-groups` assignments back into

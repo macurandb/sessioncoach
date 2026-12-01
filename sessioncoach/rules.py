@@ -8,6 +8,7 @@ Two consumers:
 Both use the same values:
 - long context (R16): alerts.json → review.long_context_tokens (config.LONG_CONTEXT_TOKENS, 300k, by default);
 - R3: only R3_SUBAGENT_TYPE (general-purpose) subagents on Opus, and only their own requests (r3_agent_files).
+R2, R4 and R17 are dashboard and `report` only: the daily review has no tip for them.
 
 Only `pricing` and the leaf `config` are imported: analysis imports this module, so R1's resume detection
 (analysis.ResumeDetector) reaches the rules already done, in `Window.resumes`.
@@ -24,12 +25,16 @@ R2_SHARE = 0.10                       # dashboard R2: share of the cost on 1M-co
 R3_MIN = 3                            # dashboard R3: Opus subagents (of R3_SUBAGENT_TYPE) to fire
 R3_SUBAGENT_TYPE = "general-purpose"  # R3: the type that inherits the main model (the others pick theirs)
 R4_SHARE = 0.30                       # dashboard R4: subagents' share of the list-price cost
+R17_START = 40000   # dashboard R17: median start of a main session (context of its first request) to fire
+R17_LEAN = 20000    # R17 reference, an approximation: a session with short instructions and few MCP servers
+R17_MIN = 3         # dashboard R17: main sessions needed to trust the median
 TIP_MIN_USD = 0.5                     # review: a tip needs a savings ceiling above this
 RANK = {"high": 3, "medium": 2, "low": 1}
 
 # A window of activity for the dashboard rules: cost slices, request rows, subagent rows, the main-session
-# resumes after the cache expired as [(request row, cache TTL in seconds)] in detection order, and the R16 threshold.
-Window = collections.namedtuple("Window", "cur reqs subs resumes long_context", defaults=(LONG_CONTEXT,))
+# resumes after the cache expired as [(request row, cache TTL in seconds)] in detection order, the R16 threshold, and
+# R17's {(project_dir, file): earliest ts of the main transcript} (None: every transcript began inside the window).
+Window = collections.namedtuple("Window", "cur reqs subs resumes long_context first_ts", defaults=(LONG_CONTEXT, None))
 # One reviewed day for the review tips: its rounded causes (review._day_figures), the long-context threshold
 # in force, and the cache TTL to name when the day saw no resume.
 Day = collections.namedtuple("Day", "causes long_context idle_ttl")
@@ -78,6 +83,30 @@ def long_excess_usd(r, threshold):
     """R16 savings ceiling of one long turn: re-reading only the context above `threshold` would not happen."""
     ctx = pricing.context_tokens(r)
     return pricing.token_cost_split(r["model"], r)["cache_read"] * (ctx - threshold) / ctx
+
+
+def session_starts(reqs, first_ts=None):
+    """R17: {(project_dir, file): context of its first request} for the main transcripts in `reqs`.
+
+    That first request holds the fixed part (instructions, skill lists, MCP tools) plus the first prompt, so it
+    bounds the fixed part from above. With `first_ts` ({(project_dir, file): earliest ts ever}), a transcript
+    that began before the window is left out: its first request in the window is a mid-session turn."""
+    first = {}
+    for r in reqs:
+        if r["kind"] == "main" and r["ts"]:
+            key = (r["project_dir"], r["file"])
+            if key not in first or r["ts"] < first[key]["ts"]:
+                first[key] = r
+    return {k: pricing.context_tokens(r) for k, r in first.items()
+            if first_ts is None or first_ts.get(k, r["ts"]) >= r["ts"]}
+
+
+def fixed_excess_usd(r, excess):
+    """R17 estimated saving of one turn: the cache read of the `excess` tokens of fixed start it carries."""
+    ctx = pricing.context_tokens(r)
+    if not ctx or excess <= 0:
+        return 0.0
+    return pricing.token_cost_split(r["model"], r)["cache_read"] * min(excess, ctx) / ctx
 
 
 # --- dashboard rules, over a Window ---
@@ -150,6 +179,25 @@ def r16_long_context(w, threshold=None):
                        "threshold_k": int(threshold / 1000)}, "verify_metric": "context_per_turn"}
 
 
+def r17_fixed_start(w):
+    """Heavy start: instructions (CLAUDE.md and its imports), skill lists and MCP tools ride on every request.
+
+    The median start stands for the fixed part, so a resumed session that starts big does not inflate it. Each
+    turn counts the excess of its own session's start, capped at the median, over R17_LEAN (the median when the
+    session began before the window)."""
+    starts = session_starts(w.reqs, w.first_ts)
+    ordered = sorted(starts.values())
+    if len(ordered) < R17_MIN or ordered[len(ordered) // 2] < R17_START:
+        return None
+    median = ordered[len(ordered) // 2]
+    main = [r for r in w.reqs if r["kind"] == "main"]
+    usd = sum(fixed_excess_usd(r, min(starts.get((r["project_dir"], r["file"]), median), median) - R17_LEAN)
+              for r in main)
+    return {"id": "R17", "saving_usd": round(usd, 2), "confidence": "medium", "effort": "config",
+            "params": {"sessions": len(ordered), "median_k": int(median / 1000), "lean_k": int(R17_LEAN / 1000),
+                       "requests": len(main), "usd": round(usd, 2)}, "verify_metric": "session_start"}
+
+
 DESCRIPTIONS = {
     "R1": "%(resumes)d resumes after the cache expired (TTL of %(ttl)s) wrote %(tokens)s tokens to the cache again",
     "R2": "%(share).0f%% of the cost ($%(usd).2f) goes to 1M-context variants",
@@ -158,6 +206,9 @@ DESCRIPTIONS = {
     "R14": "$%(usd).2f of %(tenant)s work on the %(account)s account, tied to %(company)s",
     "R16": "%(share).0f%% of the main-thread cost ($%(usd).2f) comes from turns over %(threshold_k)dk tokens of context "
            "(median per turn: %(median_k)dk)",
+    "R17": "the first request of %(sessions)d sessions carries a median of %(median_k)dk tokens of context "
+           "(instructions, tools and the first prompt); %(requests)s requests re-read it "
+           "(≈ $%(usd).2f above a %(lean_k)dk start, estimated)",
 }
 
 
@@ -166,8 +217,9 @@ def describe(rec):
     p = dict(rec["params"])
     if "share" in p:
         p["share"] *= 100
-    if "tokens" in p:
-        p["tokens"] = format(p["tokens"], ",")
+    for k in ("tokens", "requests"):
+        if k in p:
+            p[k] = format(p[k], ",")
     if rec["id"] not in DESCRIPTIONS:
         return json.dumps(rec["params"])
     text = DESCRIPTIONS[rec["id"]] % p
@@ -180,7 +232,7 @@ def describe(rec):
 
 # in the order they are listed when their savings and confidence tie
 DASHBOARD = (Rule("R1", r1_resumes), Rule("R2", r2_one_million), Rule("R3", r3_opus_subagents),
-             Rule("R4", r4_subagent_share), Rule("R16", r16_long_context))
+             Rule("R4", r4_subagent_share), Rule("R16", r16_long_context), Rule("R17", r17_fixed_start))
 
 
 def recommend(w, table=DASHBOARD):

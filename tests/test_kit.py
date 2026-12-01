@@ -869,6 +869,20 @@ class TestReview(Base):
         self.assertIsNone(r16())  # 350k is no longer long
         self.assertEqual(analysis.recommendations([], reqs, [], long_context=200000)[0]["params"]["threshold_k"], 200)
 
+    def test_dashboard_r17_ignores_sessions_begun_before_the_period(self):
+        # a turn of an older session inside a short period is not its start: no R17 from mid-session turns
+        for i in range(3):
+            self.write("s%d.jsonl" % i, [usage_line("2026-10-01T12:00:00Z", "a%d" % i, cr=0, cw=30000),
+                                         usage_line("2026-10-09T12:00:00Z", "b%d" % i, cr=200000), cost_line(1.0)])
+        con, _ = self.ingest()
+
+        def r17(days):
+            d = analysis.build(con, days=days, today=dt.date(2026, 10, 9))
+            return next((r["params"] for r in d["recommendations"] if r["id"] == "R17"), None)
+        self.assertIsNone(r17(1))   # only the 200k turns are in the period
+        self.assertIsNone(r17(30))  # the real starts (30k) are light
+        self.assertEqual(analysis.first_main_ts(con)[(os.path.basename(self.pdir), "s0.jsonl")][:10], "2026-10-01")
+
     def test_r3_counts_the_dashboard_subagents_only(self):
         # same filter as the dashboard: general-purpose agents on Opus, and only the requests of their transcripts
         self.write("s1.jsonl", [usage_line("2026-10-09T12:00:00Z", "m1"), cost_line(1.0)])
